@@ -46,17 +46,37 @@ export function mockCodexLive(): UsageReport {
   };
 }
 
+export function mockGeminiLive(): UsageReport {
+  return {
+    source_label: "Antigravity quota · agy",
+    details: [],
+    windows: [
+      { title: "Gemini Models · 5-Hour", remaining: 0.62, minutes: 300 },
+      { title: "Gemini Models · Weekly", remaining: 0.81, minutes: 10080 },
+    ].map(({title, remaining, minutes}) => ({
+      title, remaining, utilization: 1 - remaining, window_minutes: minutes,
+      resets_at: new Date(Date.now() + minutes * 30_000).toISOString(),
+      trailing: null, eta_secs: null, machine_share: null, others_share: null,
+      share_confidence: null, window_budget: null,
+    })),
+  };
+}
+
 const MOCK_OPUS = { id: "claude-opus-4-8", display_name: "Opus 4.8", input: 104846, output: 1665621, cache_read: 164691850, cache_create: 9091429, unattributed: 0, total: 175553746, max_component: 164691850, cost: { input: 0.52, output: 41.64, cache_read: 82.35, cache_create: 90.91, total: 215.42 } };
 const MOCK_HAIKU = { id: "claude-haiku-4-5", display_name: "Haiku 4.5", input: 4231, output: 88210, cache_read: 12450000, cache_create: 410000, unattributed: 0, total: 12952441, max_component: 12450000, cost: { input: 0.0, output: 0.44, cache_read: 1.25, cache_create: 0.51, total: 2.2 } };
 const MOCK_GPT = { id: "gpt-5.5", display_name: "GPT-5.5", input: 9158, output: 293, cache_read: 29312, cache_create: 0, unattributed: 0, total: 38763, max_component: 29312, cost: null };
+
+const MOCK_NEON = { id: "gemini-4-neon", display_name: "Gemini 4 Neon", input: 8000, output: 2000, cache_read: 40000, cache_create: 0, unattributed: 0, total: 50000, max_component: 40000, cost: { input: 0.024, output: 0.030, cache_read: 0.006, cache_create: 0, total: 0.060 } };
+const MOCK_FLASH = { id: "gemini-3.8-flash", display_name: "Gemini 3.8 Flash", input: 10000, output: 1000, cache_read: 20000, cache_create: 0, unattributed: 0, total: 31000, max_component: 20000, cost: { input: 0.0075, output: 0.00375, cache_read: 0.0015, cache_create: 0, total: 0.01275 } };
 
 export const MOCK_LOCAL: LocalReport = {
   source_label: "Local API usage · last 24h",
   apps: [
     { id: "claude-code", display_name: "Claude Code", kind: "equivalent", models: [MOCK_OPUS, MOCK_HAIKU], total: MOCK_OPUS.total + MOCK_HAIKU.total, cost: 217.62 },
     { id: "codex", display_name: "Codex", kind: "equivalent", models: [MOCK_GPT], total: MOCK_GPT.total, cost: null },
+    { id: "antigravity", display_name: "Antigravity", kind: "equivalent", models: [MOCK_NEON, MOCK_FLASH], total: MOCK_NEON.total + MOCK_FLASH.total, cost: MOCK_NEON.cost.total + MOCK_FLASH.cost.total },
   ],
-  combined: [MOCK_OPUS, MOCK_HAIKU, MOCK_GPT],
+  combined: [MOCK_OPUS, MOCK_HAIKU, MOCK_NEON, MOCK_GPT, MOCK_FLASH],
   // A long list (12) so the showcase exercises the expand→scroll behavior.
   projects: [
     { project: "hp_bar", tokens: 112_400_000, cost: 138.2 },
@@ -99,6 +119,8 @@ export const MOCK_TEAM_CONFIG: TeamConfig = {
   top_projects: 5,
 };
 
+const teamNeon = { model: MOCK_NEON.id, display_name: MOCK_NEON.display_name, tokens: MOCK_NEON.total, cost: MOCK_NEON.cost.total };
+
 export const MOCK_TEAM: TeamReport = {
   team_name: "Rhodes Island",
   range: "week",
@@ -106,6 +128,7 @@ export const MOCK_TEAM: TeamReport = {
   models: [
     { id: "claude-fable-5", display_name: "Fable 5", tokens: 760_000_000 },
     { id: "gpt-5.6-terra", display_name: "GPT-5.6 Terra", tokens: 120_000_000 },
+    { id: teamNeon.model, display_name: teamNeon.display_name, tokens: teamNeon.tokens },
   ],
   accounts: [
     {
@@ -136,8 +159,8 @@ export const MOCK_TEAM: TeamReport = {
       identity_version: 2,
       is_legacy: false,
       display_name: "Eyja",
-      tokens: 500_000_000,
-      cost: 83,
+      tokens: 500_000_000 + teamNeon.tokens,
+      cost: 83 + teamNeon.cost,
       current_project: "tokenhp",
       last_seen_secs: 45,
       is_stale: false,
@@ -145,9 +168,18 @@ export const MOCK_TEAM: TeamReport = {
       by_model: [
         { model: "claude-fable-5", display_name: "Fable 5", tokens: 400_000_000, cost: 78 },
         { model: "gpt-5.6-terra", display_name: "GPT-5.6 Terra", tokens: 100_000_000, cost: 5 },
+        { ...teamNeon },
       ],
-      by_project: [{ project: "tokenhp", tokens: 360_000_000, cost: 62 }],
+      by_project: [
+        { project: "tokenhp", tokens: 360_000_000, cost: 62 },
+        { project: "unknown", tokens: teamNeon.tokens, cost: teamNeon.cost, by_model: [{ ...teamNeon }] },
+      ],
       by_account: [
+        {
+          provider: "antigravity", account_key: "unknown", billing_key: "unknown",
+          account_label: "Unknown account", attribution_status: "unknown",
+          tokens: teamNeon.tokens, cost: teamNeon.cost, by_model: [{ ...teamNeon }],
+        },
         {
           provider: "claude",
           account_key: "claude-account-shared",

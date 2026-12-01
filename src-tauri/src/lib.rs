@@ -5,6 +5,8 @@
 //! frontend renders the health bars.
 
 pub mod account;
+mod agyquota;
+mod googlestats;
 pub mod ambient;
 pub mod burn;
 pub mod calendar;
@@ -152,14 +154,21 @@ fn fetch_codex_account() -> account::AccountInfo {
 
 /// UTC calendar history, fetched on demand without scanning once per day.
 #[tauri::command]
-async fn fetch_calendar(source: String, year: i32) -> Result<calendar::CalendarReport, String> {
-    match source.as_str() {
+async fn fetch_calendar(
+    app: tauri::AppHandle,
+    source: String,
+    year: i32,
+) -> Result<calendar::CalendarReport, String> {
+    let report = match source.as_str() {
         "local" => tokio::task::spawn_blocking(move || calendar::fetch_local(year))
             .await
             .map_err(|e| e.to_string())?,
         "team" => team::fetch_calendar(year).await,
         _ => Err("Unknown calendar source.".into()),
-    }
+    }?;
+    let missing = report.entries.iter().filter(|r| r.cost.is_none()).map(|r| r.model.as_str());
+    pricing::trigger_refresh_for_unknown_models(app, missing);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -170,15 +179,12 @@ async fn fetch_local(
     let report = tokio::task::spawn_blocking(move || tools::fetch_local(window_secs))
         .await
         .map_err(|e| e.to_string())??;
-    let unpriced: Vec<String> = report
+    let unpriced = report
         .combined
         .iter()
         .filter(|m| m.cost.is_none())
-        .map(|m| m.id.clone())
-        .collect();
-    if !unpriced.is_empty() {
-        pricing::trigger_refresh_for_unknown_models(app, &unpriced);
-    }
+        .map(|m| m.id.as_str());
+    pricing::trigger_refresh_for_unknown_models(app, unpriced);
     Ok(report)
 }
 
@@ -310,8 +316,10 @@ async fn upload_team_snapshot() -> Result<(), String> {
 
 /// The team leaderboard for `range` ("day" | "week" | "month").
 #[tauri::command]
-async fn fetch_team(range: String) -> Result<team::TeamReport, String> {
-    team::fetch_team(&range).await
+async fn fetch_team(app: tauri::AppHandle, range: String) -> Result<team::TeamReport, String> {
+    let report = team::fetch_team(&range).await?;
+    pricing::trigger_refresh_for_unknown_models(app, report.models.iter().map(|m| m.id.as_str()));
+    Ok(report)
 }
 
 /// Background loop: every `interval_secs`, push this member's snapshot if team
@@ -360,6 +368,7 @@ pub fn run() {
             fetch_local,
             fetch_calendar,
             fetch_codex_quota,
+            agyquota::fetch_agy_quota,
             fetch_account,
             fetch_codex_account,
             recheck_credentials,
@@ -458,7 +467,7 @@ fn build_popover(app: &tauri::AppHandle) -> tauri::Result<()> {
     {
         debug_query.push(format!("source={source}"));
     }
-    if let Ok(provider @ ("claude" | "codex")) = std::env::var("HPBAR_DEBUG_PROVIDER").as_deref() {
+    if let Ok(provider @ ("claude" | "codex" | "gemini")) = std::env::var("HPBAR_DEBUG_PROVIDER").as_deref() {
         debug_query.push(format!("provider={provider}"));
     }
     if std::env::var_os("HPBAR_DEBUG_BREAKDOWN").is_some()

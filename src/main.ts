@@ -34,7 +34,7 @@ import { installStoneTexture } from "./texture";
 import { applyTheme, setTheme, getTheme, isTheme, setThemeOverride } from "./theme";
 import { classicNeutralBar, classicQuotaBar, classicRefillBar } from "./classicbar";
 import { akBar, akResource, akRefillBar } from "./arknights";
-import { mockTeam, mockCalendar, mockCodexLive, mockLive, MOCK_LOCAL, MOCK_TEAM_CONFIG } from "./mock";
+import { mockTeam, mockCalendar, mockCodexLive, mockGeminiLive, mockLive, MOCK_LOCAL, MOCK_TEAM_CONFIG } from "./mock";
 import "./styles.css";
 
 // Showcase / test mode: `?mock=1` feeds the UI canned data (no Keychain, no
@@ -81,12 +81,24 @@ const POLL_MS = 30 * 60 * 1000; // refresh every 30 min, like the Swift app
 
 type Source = "live" | "local" | "team";
 type WindowKey = "day" | "week" | "month";
-type Provider = "claude" | "codex";
+const PROVIDERS = ["claude", "codex", "gemini"] as const;
+type Provider = typeof PROVIDERS[number];
+const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const QUOTA_COMMAND: Record<Provider, string> = {
+  claude: "fetch_usage", codex: "fetch_codex_quota", gemini: "fetch_agy_quota",
+};
+function nextProvider(provider: Provider): Provider {
+  return PROVIDERS[(PROVIDERS.indexOf(provider) + 1) % PROVIDERS.length];
+}
+function isProvider(value: string | null): value is Provider {
+  return PROVIDERS.some(p => p === value);
+}
 type View = "main" | "settings";
 
 const PROVIDER_KEY = "hpbar-provider";
 function loadProvider(): Provider {
-  return localStorage.getItem(PROVIDER_KEY) === "codex" ? "codex" : "claude";
+  const saved = localStorage.getItem(PROVIDER_KEY);
+  return isProvider(saved) ? saved : "claude";
 }
 
 // Pinned popover: stays up on focus loss, floating like a desktop widget (the
@@ -127,7 +139,9 @@ interface SavedView {
 function loadView(): SavedView {
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "{}");
-    return v && typeof v === "object" ? (v as SavedView) : {};
+    if (!v || typeof v !== "object") return {};
+    if (v.localTool === "agy") v.localTool = "antigravity";
+    return v as SavedView;
   } catch {
     return {};
   }
@@ -271,7 +285,7 @@ function activeCalendar(): CalendarState | null {
   return state.source === "live" ? null : calendars[state.source];
 }
 function calendarTools(): { id: string; display_name: string }[] {
-  const names: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", openclaw: "OpenClaw" };
+  const names: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", openclaw: "OpenClaw", antigravity: "Antigravity", "gemini-cli": "Gemini CLI" };
   return [...new Set(calendars.local.report?.entries.map(e => e.tool) ?? [])]
     .sort().map(id => ({ id, display_name: names[id] ?? id }));
 }
@@ -298,7 +312,7 @@ const sourceParam = params.get("source");
 if (sourceParam === "live" || sourceParam === "local" || sourceParam === "team")
   state.source = sourceParam;
 const providerParam = params.get("provider");
-if (providerParam === "claude" || providerParam === "codex") state.provider = providerParam;
+if (isProvider(providerParam)) state.provider = providerParam;
 if (params.get("detail") === "1") state.showDetail = true; // showcase: pre-expand detail
 if (params.get("expand") === "1") state.projectsExpanded = true; // showcase: full project list
 const PACE_SHOWCASE = params.get("pace") === "1"; // showcase: force an over-pace 5-Hour
@@ -385,7 +399,7 @@ function fetchCalendarReport(source: Source, year: number): Promise<CalendarRepo
 
 async function refresh(): Promise<void> {
   if (MOCK) {
-    state.live = state.provider === "codex" ? mockCodexLive() : mockLive();
+    state.live = ({ claude: mockLive, codex: mockCodexLive, gemini: mockGeminiLive })[state.provider]();
     if (PACE_SHOWCASE) {
       // Force the 5-Hour window over an even spend-down so the pace cue shows:
       // ~65% used at ~45% of the window elapsed → "20% over pace". eta is nulled
@@ -412,7 +426,7 @@ async function refresh(): Promise<void> {
     state.local = MOCK_LOCAL;
     state.teamConfig = MOCK_TEAM_CONFIG;
     state.team = mockTeam(state.teamRange);
-    state.account =
+    state.account = state.provider === "gemini" ? null :
       state.provider === "codex"
         ? { email: "codex-team@example.com", plan: "Pro Lite" }
         : { email: "you@example.com", plan: "Max 20×" };
@@ -435,22 +449,23 @@ async function refresh(): Promise<void> {
   state.loading = true;
   state.error = "";
   render();
-  const codex = provider === "codex";
   // Refetch identity on every poll: it's a cheap local-file read, and the plan
   // label must track plan changes (the ~/.claude.json profile refreshes every
   // time Claude Code runs). Re-render only when it actually changed.
-  invoke<Account>(codex ? "fetch_codex_account" : "fetch_account")
-    .then((a) => {
-      if (
-        generation === refreshGeneration &&
-        provider === state.provider &&
-        (a.email !== state.account?.email || a.plan !== state.account?.plan)
-      ) {
-        state.account = a;
-        render();
-      }
-    })
-    .catch(() => {});
+  if (provider !== "gemini") {
+    void invoke<Account>(provider === "codex" ? "fetch_codex_account" : "fetch_account")
+      .then((a) => {
+        if (
+          generation === refreshGeneration &&
+          provider === state.provider &&
+          (a.email !== state.account?.email || a.plan !== state.account?.plan)
+        ) {
+          state.account = a;
+          render();
+        }
+      })
+      .catch(() => {});
+  }
   try {
     const calendar = source === "live" ? null : calendars[source];
     if (calendar?.view === "calendar") {
@@ -476,7 +491,7 @@ async function refresh(): Promise<void> {
       }
     } else if (source === "live") {
       // Subscription axis: the selected provider's quota.
-      const live = await invoke<UsageReport>(codex ? "fetch_codex_quota" : "fetch_usage");
+      const live = await invoke<UsageReport>(QUOTA_COMMAND[provider]);
       if (generation !== refreshGeneration) return;
       state.live = live;
       // Queue a celebration for any window that reset since we last saw it, and
@@ -515,6 +530,9 @@ async function refresh(): Promise<void> {
       const local = await invoke<LocalReport>("fetch_local", { windowSecs });
       if (generation !== refreshGeneration) return;
       state.local = local;
+      if (state.localTool !== "all" && !local.apps.some(a => a.id === state.localTool)) {
+        state.localTool = "all";
+      }
       snapSelectedModel();
     }
     state.error = "";
@@ -667,17 +685,14 @@ function headerHTML(): string {
     state.source === "team"
       ? (state.team?.team_name ?? state.teamConfig?.team_name ?? "Team")
       : state.source === "live"
-        ? state.provider === "codex"
-          ? "Codex Quota"
-          : "Claude Quota"
+        ? `${PROVIDER_NAMES[state.provider]} Quota`
         : "Token Usage";
-  // On Live the title doubles as the provider switch: click to flip Claude⇄Codex
-  // (it already names the provider), so Live needs no separate control row.
+  // The Live title cycles through the quota providers.
   const titleHTML =
     state.source === "live"
-      ? `<span class="title title-switch" data-action="provider-cycle" title="Switch to ${
-          state.provider === "codex" ? "Claude" : "Codex"
-        }">${escapeHTML(title)} <span class="title-swap">⇄</span></span>`
+      ? `<button type="button" class="title title-switch" data-action="provider-cycle" title="Switch to ${
+          PROVIDER_NAMES[nextProvider(state.provider)]
+        }">${escapeHTML(title)} <span class="title-swap">⇄</span></button>`
       : `<span class="title">${escapeHTML(title)}</span>`;
   return `
     <header class="header${state.pinned ? " pinned-draggable" : ""}">
@@ -1131,7 +1146,7 @@ function machineSplit(w: UsageWindow): number | null {
 // line, so toggling it doesn't add/remove a line (no window resize). `title` is
 // the hover tooltip. Empty `text` ⇒ nothing on the right.
 function shareInfo(w: UsageWindow): { text: string; faint: boolean; title: string } {
-  if (!state.showDetail) return { text: "", faint: false, title: "" };
+  if (!state.showDetail || state.provider === "gemini") return { text: "", faint: false, title: "" };
   const m = w.machine_share;
   const o = w.others_share;
   const conf = w.share_confidence;
@@ -1368,7 +1383,7 @@ function footerHTML(): string {
   // "detail" toggle sits next to the "Live quota" footer label (live view only) —
   // reveals the per-window device-share text + the account email/plan above.
   const detail =
-    state.source === "live"
+    state.source === "live" && state.provider !== "gemini"
       ? ` <button class="detail-link ${state.showDetail ? "on" : ""}" data-action="detail" title="Show this-machine share + account">detail</button>`
       : "";
   const compact = state.source === "live" && !midLine;
@@ -1456,11 +1471,11 @@ app.addEventListener("click", (e) => {
       }
       break;
     case "provider-cycle":
-      // Title click on Live: flip Claude⇄Codex (only two providers).
-      state.provider = state.provider === "codex" ? "claude" : "codex";
+      state.provider = nextProvider(state.provider);
       localStorage.setItem(PROVIDER_KEY, state.provider);
       state.live = null; // provider drives the Live quota + its account footer
       state.account = null;
+      state.updatedAt = "";
       state.error = "";
       render();
       void refresh();

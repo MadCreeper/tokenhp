@@ -329,6 +329,9 @@ async fn collect_window(cfg: &TeamConfig) -> Result<Vec<UsageRow>, String> {
     tokio::task::spawn_blocking(move || {
         let mut rows = crate::localstats::collect_rows(&start, &today);
         rows.extend(crate::codexstats::collect_rows(&start, &today));
+        for source in crate::googlestats::SOURCES {
+            rows.extend(source.rows(&start, &today));
+        }
         rows
     })
     .await

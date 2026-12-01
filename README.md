@@ -43,10 +43,11 @@ Cross-platform (macOS · Linux · Windows) · Tauri 2 · tiny (~6 MB)
 - **Lives in the menu bar / tray.** A ♥ icon; click for the popover, right-click for the menu. No window, no Dock icon.
 - **A living menu-bar heart** — the tray ♥ *is* the gauge: it drains with your most-depleted live window, **in whichever theme you've picked** (Minecraft red · Classic's green→amber→red HP ramp · Arknights 理智 azure), so you read your HP at a glance without clicking. When you're low it also shows the exact `%` beside it (macOS), which stays legible on any wallpaper.
 - **Live quota** — every window the provider currently reports (5-hour where present, weekly, per-model weekly, extra usage), with reset countdowns. Codex also shows local credit / spend-control details when its log contains them; HPBar does not invent a removed window.
+- **Gemini / Antigravity** — click the Live title to select **Gemini Quota**. HPBar reads model-group balances and reset times through the signed-in agy CLI. Local and Calendar show Desktop and agy CLI activity under one **Antigravity** tool. Team uses the same deduplicated activity and supports per-model Gemini totals. Older sessions need recorded token counts to appear. [Data sources](data-collection.md#google-clients).
 - **Burn-rate warning** — when your recent pace would exhaust a window *before* it resets, the bar flags **⚠ hits limit in ~35m**, so a surprise rate-limit doesn't catch you mid-task.
 - **This machine vs other devices** — estimates a device split from account-wide quota and attributed local usage. Learns automatically from changing local activity and idle periods; uncertain, stale or incomplete data does not display percentages. API-equivalent cost is a proxy, not a published subscription formula. [How automatic fitting works](docs/usage-fitting.md).
 - **Quota alerts** — an opt-out native notification the first time a window goes low / critical (toggle in the tray menu).
-- **Local activity** — per-model token + cost breakdown from local Claude Code, Codex, and OpenClaw session logs over 24h / 7d / 30d, plus a **top-projects** breakdown (which repo ate your tokens) in the pooled "All" view.
+- **Local activity** — per-model token + cost breakdown from local Claude Code, Codex, OpenClaw, Antigravity Desktop, agy CLI, and Gemini CLI session logs over 24h / 7d / 30d, plus a **top-projects** breakdown (which repo ate your tokens) in the pooled "All" view.
 - **Opt-in Team usage view** — share aggregate usage through your own SSH-accessible Postgres. Model selection filters member totals, expanded projects, and **Usage breakdown / 用量明细** together. Usage breakdown shows member → account → model usage and each member's share of the selected usage. Dollars estimate API-equivalent cost, not subscription bills; percentages use costs only when pricing is complete, otherwise tokens. Account labels can be masked, shown, or hidden. Legacy members remain visible without invented account attribution.
 - **Usage calendar** — switch Local or Team from Bars to Calendar. View daily squares within a month or monthly squares within a year; hover or focus a square for token totals, API-rate cost estimates, model usage and team contributors. Both totals stay visible; a shared Tokens/Cost selector controls the heatmap colors across tabs. Filters apply to every square and summary. Dates use UTC; empty team dates mean no synced records.
 - **Pricing** — rates checked on **2026-10-16** against official provider pages. GPT/Claude, Kimi, GLM, DeepSeek, MiniMax and Qwen coverage includes request-level context tiers and DeepSeek peak/off-peak rates. See [sources and assumptions](src-tauri/src/pricing-sources.json). 20 of the 21 model IDs observed in Team history are covered, including the two routed GPT-6 Astra IDs. `codex-auto-review` remains unpriced because no public rate or confirmed underlying model is available. Unknown model variants stay unpriced instead of inheriting an unrelated model's rate; local `HPBar/pricing.json` overrides remain supported. Team costs refresh as each member uploads recalculated logs (older clients retain their uploaded estimates).
@@ -63,7 +64,7 @@ Cross-platform (macOS · Linux · Windows) · Tauri 2 · tiny (~6 MB)
 
 Pre-built bundles are attached to each [release](../../releases) (tags like `tauri-v0.1.1`). They are **unsigned**, so every OS shows an "unidentified developer" warning on first launch — how to get past each is below.
 
-HPBar reads the token from your existing Claude Code login, so **sign in with the Claude Code CLI first** (`claude`). Then look for the ♥ in your menu bar / tray.
+HPBar reads the token from your existing Claude Code login for Claude quota. For Gemini quota, install the current Antigravity CLI and sign in with `agy`. Local Google activity needs only the client’s session files. Then look for the ♥ in your menu bar / tray.
 
 <details open>
 <summary><b>macOS</b> — <code>.dmg</code></summary>
@@ -162,7 +163,7 @@ npm run dev    # vite only, then open in a browser:
 
 - Gallery of all themes × tabs: <http://localhost:1420/showcase.html>
 - A single panel: `http://localhost:1420/?mock=1&theme=arknights&source=team&breakdown=1`
-  (`theme` = `minecraft` \| `classic` \| `arknights`, `source` = `live` \| `local` \| `team`, `provider` = `claude` \| `codex`)
+  (`theme` = `minecraft` \| `classic` \| `arknights`, `source` = `live` \| `local` \| `team`, `provider` = `claude` \| `codex` \| `gemini`)
 
 These screenshots were captured this way.
 
@@ -225,10 +226,11 @@ Three themes complete and verified on macOS; Linux/Windows bundles build in CI. 
 - **常驻菜单栏 / 托盘**：一个 ♥ 图标，左键点开弹窗，右键打开菜单；没有窗口，也没有 Dock 图标。
 - **会动的菜单栏血条**：托盘上的 ♥ 本身就是血条——它会随你「最吃紧」的实时额度逐格扣血，并**按你选择的主题着色**（我的世界红 · 经典 绿→黄→红 血条 · 明日方舟 理智蓝），不点开也能一眼看出血量；额度偏低时还会在旁边显示精确的 `%`（macOS），任何壁纸下都清晰可读。
 - **实时额度（Live quota）**：动态显示服务商当前实际提供的额度窗口（存在时显示 5 小时、每周、按模型周额度、额外用量等）及重置倒计时；Codex 日志若含 credits / spend-control 信息也会展示，不会凭空补一个已经取消的 5 小时窗口。
+- **Gemini / Antigravity**：点击 Live 页标题切换到 **Gemini Quota**，通过已登录的 agy CLI 查看各模型组的剩余额度和重置时间。Local、日历和 Team 将桌面版与 agy CLI 的用量合并为 Antigravity，同一步骤只统计一次，支持按 Gemini 模型查看。
 - **耗尽预警（Burn-rate）**：当按你最近的用量速度、某个窗口会在重置**之前**就被用光时，血条会标出 **⚠ 约 35m 后触顶**，免得任务进行到一半被突然限流。
 - **本机 vs 其他设备**：订阅是全账号共享的，但「实时额度」会*估算*每个窗口里有多少是**本机**用掉的，相对其他来源（另一台电脑、claude.ai、手机 App），在血条上以暗色「虚影」分段显示，并附一行 `本机 ~28% · 其他 ~12%`。原理是拟合「全账号用量」与「本机花费」的关系（Claude 与 Codex 都按模型加权的 token 成本计量）；托盘里可选的 **仅此设备** 开关用于校准。拟合不够确定时自动隐藏。
 - **额度提醒（Quota alerts）**：窗口首次进入「偏低 / 临界」时弹一条系统通知（默认开启，托盘菜单可关）。
-- **本地活动（Local activity）**：从本地 Claude Code、Codex 与 OpenClaw 会话日志统计每个模型的 token 用量与估算花费，支持 24 小时 / 7 天 / 30 天；在汇总的「All」视图下还会按**项目排名**（「哪个仓库吃了我的 token」）。
+- **本地活动（Local activity）**：从本地 Claude Code、Codex、OpenClaw、Antigravity 桌面版、agy CLI 和 Gemini CLI 会话日志统计每个模型的 token 用量与估算花费，支持 24 小时 / 7 天 / 30 天；在汇总的「All」视图下还会按**项目排名**（「哪个仓库吃了我的 token」）。
 - **可选 Team 分账**：通过你自己的 SSH + Postgres 同步汇总数据。即便多人共用登录，每个安装仍是独立成员；「**用量明细**」下钻展示成员 → 账号 → 模型明细与分摊比例，账号标签可选掩码、完整或隐藏。滚动升级期间仍显示旧版成员并明确标记，但不会假装旧日志具有不存在的账号归属。
 - **三种可切换主题**（自动记住上次选择；新安装默认使用 macOS 风格的 Classic）：
   | 主题 | 实时额度 | 本地活动 |
@@ -243,7 +245,7 @@ Three themes complete and verified on macOS; Linux/Windows bundles build in CI. 
 
 每个 [release](../../releases) 都附带预编译安装包（标签形如 `tauri-v0.1.1`）。安装包**未签名**，首次启动时系统会提示「未受信任的开发者」，各平台绕过方法见下。
 
-HPBar 复用你已有的 Claude Code 登录，请**先用 Claude Code CLI 登录**（`claude`），随后在菜单栏 / 托盘找到 ♥ 图标。
+Claude 实时额度使用已有的 Claude Code 登录。Gemini 实时额度需要安装最新版 Antigravity CLI 并通过 `agy` 登录。本地 Google 用量只需对应客户端的会话文件。随后在菜单栏或托盘找到 ♥ 图标。
 
 <details open>
 <summary><b>macOS</b> — <code>.dmg</code></summary>

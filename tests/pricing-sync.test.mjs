@@ -71,6 +71,30 @@ test("genai-prices enforces provider prefix isolation and ignores future start_d
   assert.equal(afterDec["gemini-4-argon"].input, 4);
 });
 
+test("Gemini sync prices exact previews, latest aliases and new models at their effective rates", () => {
+  const primary = (input) => ({ input_mtok: input, output_mtok: 4 * input, cache_read_mtok: input / 10 });
+  const id = "gemini-test-pro-preview-09-2026";
+  const genaiPrices = [{ id: "google", models: [{
+    id, match: { or: [{ equals: "gemini-test-pro-latest" }] },
+    prices: [
+      { constraint: { start_date: "2027-01-01" }, prices: primary(10) },
+      { constraint: { start_date: "2026-12-01" }, prices: primary(2) },
+      { prices: primary(1) },
+    ],
+  }] }];
+  const { table } = syncPricing({
+    genaiPrices,
+    modelsDev: { google: { models: { [id]: { cost: { input: 3, output: 12 } } } } },
+    litellm: { "gemini/gemini-test-flash-preview-12-2026": {
+      litellm_provider: "gemini", input_cost_per_token: 0.5e-6, output_cost_per_token: 2e-6,
+    } },
+    todayIso: "2026-12-02",
+  });
+  assert.deepEqual(table[id], { input: 2, output: 8, cache_read: 0.2, cache_create: 0 });
+  assert.deepEqual(table["gemini-test-pro-latest"], table[id]);
+  assert.equal(table["gemini-test-flash-preview-12-2026"].input, 0.5);
+});
+
 test("genai-prices converts DeepSeek UTC peak windows into HPBar peak-base + off_peak_discount", () => {
   const gp = [
     {

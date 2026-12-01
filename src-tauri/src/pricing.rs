@@ -174,14 +174,43 @@ impl Pricing {
         )
     }
 
+    /// Antigravity appends CLI thinking-effort selections to Gemini IDs. Resolve
+    /// against the loaded catalog so new Gemini releases and exact rate overrides
+    /// work on the next refresh. Keep unrecognized variants available for lookup.
+    pub(crate) fn gemini_model_id<'a>(&self, raw: &'a str) -> &'a str {
+        let id = raw
+            .strip_prefix("models/")
+            .or_else(|| raw.strip_prefix("google/"))
+            .or_else(|| raw.strip_prefix("gemini/"))
+            .unwrap_or(raw);
+        if !id.starts_with("gemini-") || self.table.contains_key(raw) {
+            return raw;
+        }
+        if self.table.contains_key(id) {
+            return id;
+        }
+        if let Some((base, "minimal" | "low" | "medium" | "high" | "xhigh" | "max")) =
+            id.rsplit_once('-')
+        {
+            if self.table.contains_key(base) {
+                return base;
+            }
+            if let Some(model) = base.strip_suffix("-tiered") {
+                if self.table.contains_key(model) {
+                    return model;
+                }
+            }
+        }
+        id
+    }
+
     /// Exact ID (case-insensitive), then a dated snapshot of that exact model.
     /// Unknown variants stay unpriced: e.g. a new Opus must not inherit Opus 4's
     /// much higher price, and a new GPT Pro must not inherit the base rate.
     fn price(&self, model_id: &str) -> Option<&ModelPrice> {
         let id = model_id.to_ascii_lowercase();
-        self.table
-            .get(&id)
-            .or_else(|| self.table.get(&strip_date_suffix(&id)))
+        let id = self.gemini_model_id(&id);
+        self.table.get(id).or_else(|| self.table.get(&strip_date_suffix(id)))
     }
 
     /// Changes to rates invalidate fitting history. Prefer
@@ -586,16 +615,25 @@ pub fn spawn_refresher(app: tauri::AppHandle) {
     });
 }
 
-/// On-demand refresh when local log scanning spots an unpriced model ID that is
+/// On-demand refresh when Local, Calendar or Team sees a model ID that is
 /// not intentionally excluded. Rate-limited to once per hour so an unknown model
 /// cannot spam GitHub.
-pub fn trigger_refresh_for_unknown_models(app: tauri::AppHandle, unpriced_ids: &[String]) {
-    if !unpriced_ids.iter().any(|id| !is_intentionally_unpriced(id)) {
+pub(crate) fn trigger_refresh_for_unknown_models<'a>(
+    app: tauri::AppHandle,
+    ids: impl Iterator<Item = &'a str>,
+) {
+    let mut ids = ids.filter(|id| !is_intentionally_unpriced(id)).peekable();
+    if ids.peek().is_none() {
         return;
     }
     let now = chrono::Utc::now().timestamp();
     let prev = LAST_UNKNOWN_TRIGGER.load(Ordering::Relaxed);
     if now.saturating_sub(prev) < UNKNOWN_MODEL_COOLDOWN_SECS {
+        return;
+    }
+    // Missing dollar amounts can also mean private or incomplete usage.
+    let rates = Pricing::loaded();
+    if !ids.any(|id| rates.price(id).is_none()) {
         return;
     }
     if LAST_UNKNOWN_TRIGGER
@@ -861,7 +899,10 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let body = BUNDLED.as_bytes().to_vec();
+        let mut rates = Pricing::bundled().table;
+        rates.insert("gemini-test-pro".into(), sample_price(2.0, 8.0));
+        rates.insert("gemini-test-pro-max".into(), sample_price(3.0, 12.0));
+        let body = serde_json::to_vec(&rates).unwrap();
 
         let server = tokio::spawn(async move {
             for _ in 0..2 {
@@ -897,7 +938,12 @@ mod tests {
         assert!(r1.updated);
         assert!(!r1.not_modified);
         assert!(r1.model_count > 30);
-        assert!(!read_remote_cache_from(&tmp).is_empty());
+        let pricing = Pricing::from_layers(Pricing::bundled().table, read_remote_cache_from(&tmp), HashMap::new());
+        let cost = |id| pricing.cost_request(id, [1_000_000, 0, 0, 0, 0], 0).map(|c| c.total());
+        assert_eq!(cost("models/gemini-test-pro-tiered-high"), Some(2.0));
+        assert_eq!(cost("gemini-test-pro-max"), Some(3.0));
+        assert_eq!(cost("gemini-test-pro-experimental-high"), None);
+        assert_eq!(pricing.gemini_model_id("gemini-test-pro-xhigh"), "gemini-test-pro");
 
         // Min-age gate skips network completely
         let r_skip = refresh_cache_into(&tmp, &url, Some(3600), &client)

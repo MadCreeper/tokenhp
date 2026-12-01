@@ -13,9 +13,13 @@
  *   node scripts/sync-pricing.mjs --genai-prices /path/gp.json --litellm /path/ll.json --check
  */
 
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const runFile = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -165,7 +169,9 @@ function matchesFamily(family, id) {
   if (!prefixes.some((p) => id.startsWith(p))) return false;
   if (EXCLUDED_EXACT_IDS.has(id)) return false;
   if (NON_CHAT_SUBSTRINGS.some((s) => id.includes(s))) return false;
-  if (id.endsWith("-latest")) return false;
+  // Google publishes exact dated previews and rotating "-latest" aliases in
+  // its registries. Preserve their own rates for sessions that record these IDs.
+  if (family !== "google" && (id.endsWith("-latest") || isDatedSnapshot(id))) return false;
   return true;
 }
 
@@ -348,17 +354,20 @@ function resolveGenaiPricesEntry(prices, todayIso, family) {
   if (prices.length === 0) return null;
 
   // Separate date-scoped entries from time-of-day entries (e.g. DeepSeek UTC peak windows).
-  let currentBase = prices[0]?.prices ?? null;
+  let currentBase = null;
+  let effectiveFrom = "";
   const timeWindows = [];
 
-  for (let i = 1; i < prices.length; i++) {
-    const entry = prices[i];
-    const c = entry?.constraint ?? {};
+  for (const entry of prices) {
+    if (!entry?.prices) continue;
+    const c = entry.constraint ?? {};
     if (c.start_time || c.end_time) {
       timeWindows.push(entry);
       continue;
     }
-    if (c.start_date && c.start_date <= todayIso) {
+    const start = c.start_date ?? "";
+    if (start <= todayIso && start >= effectiveFrom) {
+      effectiveFrom = start;
       currentBase = entry.prices;
     }
   }
@@ -415,7 +424,6 @@ export function extractGenaiPrices(data, { todayIso, warnings = [] } = {}) {
       }
 
       for (const id of extractMatchEquals(model)) {
-        if (isDatedSnapshot(id)) continue;
         if (!matchesFamily(family, id)) continue;
         out[id] = resolved;
       }
@@ -434,7 +442,7 @@ export function extractModelsDev(data, { warnings = [] } = {}) {
 
     for (const [rawId, model] of Object.entries(provider.models)) {
       const id = rawId.toLowerCase().replace(/^[^/]+\//, "");
-      if (isDatedSnapshot(id) || !matchesFamily(family, id)) continue;
+      if (!matchesFamily(family, id)) continue;
       const cost = model?.cost;
       if (!cost || typeof cost !== "object") continue;
 
@@ -594,7 +602,7 @@ export function extractLiteLLM(data, { warnings = [], deepseekOffPeakDiscount = 
       id = rest;
     }
 
-    if (isDatedSnapshot(id) || !matchesFamily(family, id)) continue;
+    if (!matchesFamily(family, id)) continue;
     // Skip non-chat modes if explicitly marked
     if (
       entry.mode &&
@@ -870,20 +878,33 @@ export function formatSummaryMarkdown(diff, counts, warnings, todayIso) {
   return parts.join("\n") + "\n";
 }
 
+async function fetchRegistry(url) {
+  let resp;
+  try {
+    resp = await fetch(url, {
+      headers: { "User-Agent": "HPBar-Pricing-Sync" },
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (err) {
+    // A shell proxy can be usable through curl even when Node's connection is reset.
+    if (!["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].some(k => process.env[k])) throw err;
+    const { stdout } = await runFile("curl", [
+      "--disable", "--fail", "--silent", "--show-error", "--location",
+      "--proto", "=https", "--proto-redir", "=https", "--max-time", "30", "--", url,
+    ], { maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+    return JSON.parse(stdout);
+  }
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+  return resp.json();
+}
+
 async function loadJsonSource(label, localPath, url, { required = true } = {}) {
   if (localPath === "none") return null;
   if (localPath) {
     return JSON.parse(fs.readFileSync(localPath, "utf8"));
   }
   try {
-    const resp = await fetch(url, {
-      headers: { "User-Agent": "HPBar-Pricing-Sync" },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
-    }
-    return await resp.json();
+    return await fetchRegistry(url);
   } catch (err) {
     if (required) {
       throw new Error(`Failed to fetch ${label} (${url}): ${err.message}`);

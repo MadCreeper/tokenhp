@@ -101,7 +101,7 @@ export function akResource(
     <div class="ak-row">
       <div class="ak-head">
         <span class="ak-icon">${r.icon}</span>
-        <span class="ak-name">${escapeHTML(r.zh)} <span class="ak-sub">${escapeHTML(title)}</span></span>
+        <span class="ak-name">${escapeHTML(r.zh)}${r.zh === title ? "" : ` <span class="ak-sub">${escapeHTML(title)}</span>`}</span>
         ${count}
       </div>
       <div class="ak-bar"><div class="ak-fill${hurt.cls}" style="width:${(v * 100).toFixed(1)}%${hurt.var}"></div>${akGhost(v, machineShare)}</div>
@@ -136,7 +136,7 @@ export function akRefillBar(title: string, remaining: number): string {
     <div class="ak-row">
       <div class="ak-head">
         <span class="ak-icon">${r.icon}</span>
-        <span class="ak-name">${escapeHTML(r.zh)} <span class="ak-sub">${escapeHTML(title)}</span></span>
+        <span class="ak-name">${escapeHTML(r.zh)}${r.zh === title ? "" : ` <span class="ak-sub">${escapeHTML(title)}</span>`}</span>
         ${count}
       </div>
       <div class="ak-bar"><div class="ak-fill celebrate-ak" style="--fill:${fill};--ak-normal:#2e2e2e"></div></div>

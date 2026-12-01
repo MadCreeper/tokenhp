@@ -1,6 +1,7 @@
 {
   "notes": "Curated overrides applied on top of upstream registries by scripts/sync-pricing.mjs. Keep this file small: only exclusions, route/shorthand aliases, regional policies, and day-0/legacy entries absent from upstream feeds.",
   "exclude": [
+    "antigravity-unknown",
     "codex-auto-review"
   ],
   "aliases": {

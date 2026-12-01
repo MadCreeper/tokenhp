@@ -85,3 +85,14 @@ test('unrecoverable model prices are explicit instead of blank or zero dollars',
   assert.match(html, /1k · unpriced/);
   assert.doesNotMatch(html, /\$0\.00/);
 });
+
+test('Gemini model filter shows the unified Antigravity group and its recorded zero rate', () => {
+  const usage = model('gemini-exp-1114', 1000, 0);
+  const merged = { ...account('unknown', [usage]), provider: 'antigravity', attribution_status: 'unknown' };
+  const data = { ...report, models: [{ id: usage.model, display_name: usage.model, tokens: 1000 }],
+    members: [{ ...member, by_model: [usage], by_account: [merged] }] };
+  const html = render({ report: data, model: usage.model, breakdownMode: true });
+  assert.match(html, /Antigravity · Unknown account/);
+  assert.match(html, /gemini-exp-1114/);
+  assert.doesNotMatch(html, /unpriced/);
+});

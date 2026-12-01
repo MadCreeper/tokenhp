@@ -3,14 +3,13 @@
 How HPBar gathers the numbers it shows, and what happens to that data.
 
 **Short version:** HPBar is local-first. It reads usage data already written by
-Claude Code, Codex, OpenClaw, etc., plus your existing Claude login token. Codex
-quota and every local-activity number come from local files. HPBar has no
+Claude Code, Codex, OpenClaw, Antigravity and Gemini CLI. Local activity comes
+from session files. Live quota uses the selected provider’s signed-in account. HPBar has no
 telemetry, analytics, hosted backend, or HPBar account, and it never extracts,
 stores, or transmits prompt/response content.
 
-Network access is limited to clearly scoped features: Anthropic for Claude
-quota; GitHub for periodic rate-table refreshes and when you check/download an
-update; and, only when you enable Team, the SSH/Postgres host you configured.
+Live quota uses Anthropic, OpenAI, or the installed agy CLI’s Google connection.
+GitHub supplies rate tables and app updates. Team uses your configured SSH/Postgres host.
 Team is off by default.
 
 ---
@@ -45,11 +44,9 @@ under [Network destinations](#network-destinations).
   endpoint and data Claude Code's own `/usage` view uses. The destination is
   **Anthropic — your provider** — not HPBar or any third party.
 
-**Codex — read locally, no network call.** Codex writes its plan's `rate_limits`
-snapshots into its own session logs; HPBar reads the most recent one from
-`~/.codex/sessions` and renders it as the same bars
-([src-tauri/src/codexstats.rs](src-tauri/src/codexstats.rs)). **HPBar never
-contacts an OpenAI endpoint** — there is no network call for Codex at all.
+**Codex** reads the signed-in account’s backend quota and falls back to a recent local session snapshot. [Codex quota reader](src-tauri/src/codexquota.rs)
+
+**Gemini Quota** runs the installed agy CLI’s headless `/usage` command. Google added headless slash-command handling in agy 1.1.11. HPBar checks the version before invoking it and enables slash commands for that invocation. The CLI handles authentication and reports each group’s remaining fraction or balance and reset time. Use a current agy release for live quota. [Google’s headless CLI reference](https://antigravity.google/docs/cli/headless/) · [Antigravity quota reader](src-tauri/src/agyquota.rs)
 
 ### 2. Local token usage — read from disk
 
@@ -62,6 +59,18 @@ CLI tools already write locally. Each tool is a small adapter
 | Claude Code | equivalent | `~/.claude/projects/**/*.jsonl` | assistant messages → `message.usage` |
 | Codex | equivalent | `~/.codex/sessions/**/*.jsonl` | `token_count` events → `last_token_usage` |
 | OpenClaw | real | `~/.openclaw/agents/**/sessions/*.trajectory.jsonl` | `model.completed` events → `data.usage` |
+
+#### Google clients
+
+| Tool | Session files under the user’s home directory | Usage records |
+|------|-----------------------------------------------|---------------|
+| Antigravity Desktop | `.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` and the `antigravity-ide` layout | Token-bearing planner responses and checkpoints, identified by session and step |
+| agy CLI | `.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` | Shares the Antigravity tool with Desktop. A matching conversation ID and step is counted once across both. |
+| Gemini CLI | `.gemini/tmp/<project>/chats/session-*.json[l]` and subagent JSONL files | Assistant message token records, deduplicated by message ID. `GEMINI_CLI_HOME` can override the home directory. |
+
+On macOS, the transcripts in Antigravity Desktop 2.34 and agy 1.5 contained a metered planner response for every token-bearing generation found in their conversation databases. HPBar reads the transcript once, using `transcript_full.jsonl` only when the regular file is unavailable. Older unmetered conversations cannot supply historical totals. Checkpoints without model identity appear under `antigravity-unknown`.
+
+Antigravity reports uncached input and cache reads separately. Gemini CLI includes cache reads in its input counter and reports thinking separately from generated text. HPBar accounts for these differences before applying per-request API rates. Local, Calendar, and opt-in Team use the same counts. The daily pricing sync imports Gemini models and explicitly listed preview and latest aliases. Antigravity effort selections use the matching model in the refreshed catalog. An exact separately priced variant takes precedence. The transcripts supply no reliable historical login or project label to these readers, so Team attributes these rows to an unknown account and project. [Google session reader](src-tauri/src/googlestats.rs) · [Gemini CLI session writer](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/chatRecordingService.ts)
 
 From each record HPBar extracts **only**:
 
@@ -157,8 +166,10 @@ account history and, subject to Team privacy settings, aggregate Team rows.
 
 - **`api.anthropic.com`** — automatic Claude quota polling, authorized with the
   existing Claude token.
+- **`chatgpt.com`** supplies Codex live quota.
+- **Google Antigravity** supplies the quota that agy requests when Gemini is selected in Live.
 - **`raw.githubusercontent.com`** — periodic (at most once per 24 hours, or once
-  per hour if local logs contain an unrecognized model) conditional `ETag` fetch
+  per hour if Local, Calendar or Team reports an unrecognized model) conditional `ETag` fetch
   of HPBar's curated `pricing.json` table. Carries no usage, model, or account
   data; falls back silently to the bundled table offline.
 - **`api.github.com` and GitHub release asset hosts** — only when you open the
@@ -205,26 +216,23 @@ HPBar reads it but never writes it.
 ## Data-flow at a glance
 
 ```
-  SUBSCRIPTION axis                       LOCAL axis
-  ────────────────                        ──────────────────────────────────
-  Claude:  Keychain / .credentials.json   ~/.claude/projects/*.jsonl   equivalent
-           └─ Bearer token ──┐            ~/.codex/sessions/*.jsonl    equivalent
-  Codex:   ~/.codex/sessions │            ~/.openclaw/**/*.trajectory  real
-           (rate_limits)     │                     │ token counts / model / ts only
-           └─ read locally   │                     ▼
-                  │          │            aggregate → price → render  (on-device)
-   provider quota request ───┘
-   GET api.anthropic.com/api/oauth/usage
-   (Claude quota only — Codex quota is local)
-                  ▼
-        quota %s + reset times → render
+  Live
+    Claude login    → Anthropic quota
+    Codex login     → OpenAI quota (recent local snapshot available offline)
+    Signed-in agy   → Google Antigravity quota
+                   → remaining balance and reset times in the popover
+
+  Local
+    Claude Code, Codex, OpenClaw, Antigravity, agy and Gemini CLI sessions
+                   → token counts, model and timestamp
+                   → per-request pricing and on-device aggregation
 
   Optional Team (off by default):
   aggregate day/member/provider/account/model rows
                   └─ SSH tunnel ──> your Postgres
 ```
 
-Codex quota stays on-device. Local aggregates cross the network only through the
+Local aggregates cross the network only through the
 opt-in Team path above. Update checks are separate and carry no usage data.
 
 ---
@@ -239,7 +247,7 @@ HPBar is open source and unsigned by design — you can check every claim here:
   is in [src-tauri/src/update.rs](src-tauri/src/update.rs), and Team SSH/Postgres
   code is in [src-tauri/src/team/db.rs](src-tauri/src/team/db.rs).
 - **Local parsing:** the adapters in [src-tauri/src/tools.rs](src-tauri/src/tools.rs)
-  (→ `localstats.rs`, `codexstats.rs`, `openclawstats.rs`) show exactly which
+  (→ `localstats.rs`, `codexstats.rs`, `openclawstats.rs`, `googlestats.rs`) show exactly which
   fields are read (token counts, model id, timestamp) and that content fields are
   never touched.
 - **Headless check:** `cargo run --example local_check` prints the aggregated

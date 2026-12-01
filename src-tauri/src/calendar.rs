@@ -1,4 +1,5 @@
 //! Shared UTC calendar buckets, read on demand independently of rolling bars.
+use crate::tools::ToolAdapter;
 use serde::Serialize;
 
 #[derive(Clone, Serialize)]
@@ -39,24 +40,41 @@ pub fn year_bounds(year: i32) -> Result<(String, String), String> {
 pub fn fetch_local(year: i32) -> Result<CalendarReport, String> {
     let (start, end) = year_bounds(year)?;
     let mut entries = Vec::new();
-    for (tool, rows) in [
+    let pricing = crate::pricing::Pricing::loaded();
+    let sources = [
         ("claude-code", crate::localstats::collect_rows(&start, &end)),
         ("codex", crate::codexstats::collect_rows(&start, &end)),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        crate::googlestats::SOURCES
+            .into_iter()
+            .map(|s| (s.id(), s.rows(&start, &end))),
+    );
+    for (tool, rows) in sources {
         // Fold project/account buckets in the UI; retain dimensions for filters.
-        entries.extend(rows.into_iter().map(|r| CalendarEntry {
-            day: r.day,
-            display_name: crate::localstats::display_name(&r.model),
-            model: r.model,
-            tool: tool.into(),
-            member: String::new(),
-            member_id: String::new(),
-            account_key: r.account_key,
-            account_label: r.account_label,
-            tokens: r.tokens,
-            cost: (r.tokens == 0 || r.cost > 0.0).then_some(r.cost),
-            cost_complete: (r.tokens == 0 || r.cost > 0.0) && r.unattributed == 0,
-            cost_estimated: false,
+        entries.extend(rows.into_iter().map(|r| {
+            // Some experimental Gemini models have a published zero rate.
+            let priced = r.cost > 0.0
+                || r.tokens == 0
+                || (r.unattributed == 0
+                    && pricing
+                        .cost(&r.model, r.input, r.output, r.cache_read, r.cache_create, 0)
+                        .is_some_and(|c| c.total() == 0.0));
+            CalendarEntry {
+                day: r.day,
+                display_name: crate::localstats::display_name(&r.model),
+                model: r.model,
+                tool: tool.into(),
+                member: String::new(),
+                member_id: String::new(),
+                account_key: r.account_key,
+                account_label: r.account_label,
+                tokens: r.tokens,
+                cost: priced.then_some(r.cost),
+                cost_complete: priced && r.unattributed == 0,
+                cost_estimated: false,
+            }
         }));
     }
     entries.extend(crate::openclawstats::collect_calendar(&start, &end));

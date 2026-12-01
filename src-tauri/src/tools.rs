@@ -104,7 +104,12 @@ impl ToolAdapter for OpenClaw {
 
 /// The registry. Add a tool here and it shows up on the API axis automatically.
 fn adapters() -> Vec<Box<dyn ToolAdapter>> {
-    vec![Box::new(ClaudeCode), Box::new(Codex), Box::new(OpenClaw)]
+    let mut tools: Vec<Box<dyn ToolAdapter>> =
+        vec![Box::new(ClaudeCode), Box::new(Codex), Box::new(OpenClaw)];
+    for source in crate::googlestats::SOURCES {
+        tools.push(Box::new(source));
+    }
+    tools
 }
 
 /// Aggregate every tool's usage over `window_secs` into per-tool + pooled views.

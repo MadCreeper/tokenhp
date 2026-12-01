@@ -542,8 +542,14 @@ pub fn window_label(window_secs: i64) -> &'static str {
 }
 
 /// `claude-opus-4-8` → "Opus 4.8", `claude-3-5-sonnet-20240620` → "Sonnet 3.5".
-/// Non-Claude ids pass through verbatim. Port of the Swift `displayName`.
+/// Gemini IDs use their model name and version in the same per-model views.
 pub fn display_name(id: &str) -> String {
+    if id == "antigravity-unknown" {
+        return "Unknown Antigravity model".into();
+    }
+    if id.starts_with("gemini-") {
+        return id.split('-').map(capitalize).collect::<Vec<_>>().join(" ");
+    }
     if !id.to_lowercase().starts_with("claude") {
         return id.to_string();
     }

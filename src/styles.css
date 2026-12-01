@@ -231,9 +231,12 @@ html.glass.blurred body.theme-classic .header {
   letter-spacing: 1px;
   font-weight: 500;
 }
-/* On Live the title is the provider switch (click to flip Claude⇄Codex); the
-   tool-cycle chip reuses the same swap glyph. */
+/* The Live title and tool-cycle chip share the swap glyph. */
 .title-switch {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-family: inherit;
   cursor: pointer;
 }
 .title-swap {

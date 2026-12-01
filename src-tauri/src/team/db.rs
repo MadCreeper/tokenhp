@@ -373,7 +373,7 @@ async fn read_calendar(
     let entries = rows
         .into_iter()
         .map(|r| {
-            let model: String = r.get("model");
+            let model = pricing.gemini_model_id(r.get("model")).to_owned();
             let member_id: String = r.get("member_id");
             let cost = resolve_row_cost(&r, &pricing);
             crate::calendar::CalendarEntry {
@@ -1074,7 +1074,7 @@ async fn read_team(client: &Client, cfg: &TeamConfig, range: &str) -> Result<Tea
     let mut accounts_by_member: HashMap<String, AccountMap> = HashMap::new();
     for row in &rows {
         let member_id: String = row.get("member_id");
-        let model: String = row.get("model");
+        let model = pricing.gemini_model_id(row.get("model")).to_owned();
         let tokens: i64 = row.get("tokens");
         let cost = resolve_row_cost(row, &pricing);
         let usage = ModelUsage {
@@ -1504,21 +1504,21 @@ mod integration_tests {
             vec![
                 row(
                     &day,
-                    "claude",
+                    "antigravity",
                     "hidden-account",
                     "one",
-                    "claude-fable-5",
+                    "gemini-4-neon-high",
                     50,
-                    5.0,
+                    0.0,
                 ),
                 row(
                     &day,
-                    "claude",
+                    "antigravity",
                     "hidden-account",
                     "two",
-                    "claude-fable-5",
+                    "gemini-4-neon-high",
                     70,
-                    7.0,
+                    0.0,
                 ),
             ],
         )
@@ -1639,6 +1639,14 @@ mod integration_tests {
         assert_eq!(hidden.by_project.len(), 1);
         assert_eq!(hidden.by_project[0].project, "(hidden)");
         assert_eq!(hidden.by_project[0].tokens, 120);
+        assert_eq!(hidden.by_model.len(), 1);
+        assert_eq!(hidden.by_model[0].model, "gemini-4-neon");
+        assert!(hidden.by_model[0].cost_estimated && hidden.by_model[0].cost_complete);
+        assert_eq!(hidden.by_account[0].provider, "antigravity");
+        assert!(report.models.iter().any(|m| m.id == "gemini-4-neon" && m.tokens == 120));
+        let day_entry = calendar.entries.iter().find(|e| e.member_id == hidden_cfg.member_id).unwrap();
+        assert_eq!(day_entry.model, hidden.by_model[0].model);
+        assert_eq!(day_entry.cost, Some(hidden.by_model[0].cost));
 
         let history = vec![
             row(

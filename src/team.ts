@@ -84,12 +84,16 @@ export function teamContentHTML(args: {
   return `<div class="team-view-tools">${selector}${modeToggle}</div><div class="team-list" title="${escapeHTML(shareHint)}">${rows}</div>`;
 }
 
+function hasCompleteCost(m: TeamModelUsage): boolean {
+  return m.cost_complete ?? (m.tokens === 0 || m.cost > 0);
+}
+
 function sumModels(models: TeamModelUsage[]): { tokens: number; cost: number; complete: boolean; estimated: boolean } {
   return models.reduce<{ tokens: number; cost: number; complete: boolean; estimated: boolean }>((sum, m) => ({
     tokens: sum.tokens + m.tokens,
     cost: sum.cost + m.cost,
     estimated: sum.estimated || m.cost_estimated === true,
-    complete: sum.complete && m.cost_complete !== false && (m.tokens === 0 || m.cost > 0),
+    complete: sum.complete && hasCompleteCost(m),
   }), { tokens: 0, cost: 0, complete: true, estimated: false });
 }
 
@@ -195,7 +199,7 @@ function accountDetailsHTML(m: MemberView, accountKey: string, model: string): s
         .map((model) => {
           const modelValue =
             `${formatTokens(model.tokens)} · ${formatUsageCost(model.cost,
-              model.cost_complete !== false && (model.tokens === 0 || model.cost > 0), model.cost_estimated === true)}`;
+              hasCompleteCost(model), model.cost_estimated === true)}`;
           return `<div class="breakdown-model"><span>${escapeHTML(model.display_name)}</span><span>${escapeHTML(
             modelValue,
           )}</span></div>`;
@@ -206,9 +210,9 @@ function accountDetailsHTML(m: MemberView, accountKey: string, model: string): s
       const accountName = m.is_legacy
         ? "Legacy client · account unavailable"
         : hidden
-          ? "Account not shared"
+          ? `${providerLabel(account.provider)} · Account not shared`
           : unknown
-            ? "Unknown account · before tracking"
+            ? `${providerLabel(account.provider)} · Unknown account`
             : `${providerLabel(account.provider)} · ${account.account_label}`;
       const uncertain = m.is_legacy || hidden || unknown ? " breakdown-unknown" : "";
       return `<div class="breakdown-account${uncertain}">
@@ -224,6 +228,8 @@ function accountDetailsHTML(m: MemberView, accountKey: string, model: string): s
 }
 
 function providerLabel(provider: string): string {
+  if (provider === "antigravity") return "Antigravity";
+  if (provider === "google") return "Google";
   if (provider === "claude") return "Claude";
   if (provider === "codex") return "Codex";
   return provider;
