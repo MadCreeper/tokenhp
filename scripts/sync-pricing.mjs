@@ -10,6 +10,9 @@
  *   node scripts/sync-pricing.mjs --write
  *   node scripts/sync-pricing.mjs --check
  *   node scripts/sync-pricing.mjs --write --summary-file /tmp/pricing-diff.md
+ *   node scripts/sync-pricing.mjs --write --gated-file /tmp/full.json --gated-summary-file /tmp/gated.md
+ *     (pricing.json gets only the safe changes; the full table, including
+ *     large jumps and removals, goes to --gated-file for review)
  *   node scripts/sync-pricing.mjs --genai-prices /path/gp.json --litellm /path/ll.json --check
  */
 
@@ -713,19 +716,7 @@ export function syncPricing({
     }
   }
 
-  // 6. Aliases (always mirror target's latest price)
-  if (overrides.aliases && typeof overrides.aliases === "object") {
-    for (const [rawAlias, rawTarget] of Object.entries(overrides.aliases)) {
-      const alias = rawAlias.toLowerCase();
-      const target = String(rawTarget).toLowerCase();
-      if (!merged[target]) {
-        throw new Error(`Alias ${rawAlias} points to unknown target ${rawTarget}`);
-      }
-      merged[alias] = structuredClone(merged[target]);
-    }
-  }
-
-  // 7. Fallback aliases (only used when upstream did not provide the key directly)
+  // 6. Fallback aliases (only used when upstream did not provide the key directly)
   if (overrides.fallback_aliases && typeof overrides.fallback_aliases === "object") {
     for (const [rawAlias, rawTarget] of Object.entries(overrides.fallback_aliases)) {
       const alias = rawAlias.toLowerCase();
@@ -735,6 +726,18 @@ export function syncPricing({
         throw new Error(
           `Fallback alias ${rawAlias} points to unknown target ${rawTarget}`
         );
+      }
+      merged[alias] = structuredClone(merged[target]);
+    }
+  }
+
+  // 7. Aliases (always mirror target's latest price, including fallback aliases)
+  if (overrides.aliases && typeof overrides.aliases === "object") {
+    for (const [rawAlias, rawTarget] of Object.entries(overrides.aliases)) {
+      const alias = rawAlias.toLowerCase();
+      const target = String(rawTarget).toLowerCase();
+      if (!merged[target]) {
+        throw new Error(`Alias ${rawAlias} points to unknown target ${rawTarget}`);
       }
       merged[alias] = structuredClone(merged[target]);
     }
@@ -797,6 +800,21 @@ export function diffTables(before, after) {
   }
 
   return { added, removed, changed, largeJumps };
+}
+
+/**
+ * Copy of `after` with every review-gated change (large jump or removal) held at
+ * its `before` value, so one suspicious rate cannot block the rest of the sync.
+ */
+export function holdGatedChanges(before, after) {
+  const { largeJumps, removed } = diffTables(before, after);
+  const held = { ...after };
+  for (const { id } of [...largeJumps, ...removed]) held[id] = before[id];
+  return Object.fromEntries(
+    Object.keys(held)
+      .sort()
+      .map((id) => [id, held[id]])
+  );
 }
 
 export function formatPricingJson(table) {
@@ -928,6 +946,8 @@ function parseArgs(argv) {
     sourcesMetaPath: DEFAULT_SOURCES_META_PATH,
     summaryFile: null,
     metaFile: null,
+    gatedFile: null,
+    gatedSummaryFile: null,
     todayIso: new Date().toISOString().slice(0, 10),
   };
 
@@ -945,6 +965,8 @@ function parseArgs(argv) {
     else if (a === "--sources-meta") args.sourcesMetaPath = argv[++i];
     else if (a === "--summary-file") args.summaryFile = argv[++i];
     else if (a === "--meta-file") args.metaFile = argv[++i];
+    else if (a === "--gated-file") args.gatedFile = argv[++i];
+    else if (a === "--gated-summary-file") args.gatedSummaryFile = argv[++i];
     else if (a === "--today") args.todayIso = argv[++i];
     else throw new Error(`Unknown argument: ${a}`);
   }
@@ -1019,8 +1041,21 @@ async function main() {
     );
   }
 
+  if (args.gatedSummaryFile && needsReview) {
+    const gated = diffTables(holdGatedChanges(existing, table), table);
+    fs.writeFileSync(
+      args.gatedSummaryFile,
+      formatSummaryMarkdown(gated, counts, warnings, args.todayIso),
+      "utf8"
+    );
+  }
+
   if (args.write) {
-    fs.writeFileSync(args.pricingPath, formatPricingJson(table), "utf8");
+    const written = args.gatedFile ? holdGatedChanges(existing, table) : table;
+    if (args.gatedFile && needsReview) {
+      fs.writeFileSync(args.gatedFile, formatPricingJson(table), "utf8");
+    }
+    fs.writeFileSync(args.pricingPath, formatPricingJson(written), "utf8");
     if (hasChanges && fs.existsSync(args.sourcesMetaPath)) {
       const meta = JSON.parse(fs.readFileSync(args.sourcesMetaPath, "utf8"));
       meta.checked_on = args.todayIso;
@@ -1030,7 +1065,7 @@ async function main() {
         "utf8"
       );
     }
-    console.log(`Wrote ${counts.total} models to ${args.pricingPath}`);
+    console.log(`Wrote ${Object.keys(written).length} models to ${args.pricingPath}`);
   } else if (args.check && hasChanges) {
     console.error("pricing.json is out of date. Run: npm run pricing:sync");
     process.exit(1);

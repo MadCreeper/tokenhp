@@ -7,6 +7,7 @@ import {
   extractLiteLLM,
   validatePrice,
   diffTables,
+  holdGatedChanges,
   formatPricingJson,
 } from "../scripts/sync-pricing.mjs";
 
@@ -210,7 +211,10 @@ test("syncPricing enforces precedence, overrides, aliases, fallback aliases, and
   };
   const overrides = {
     exclude: ["codex-auto-review"],
-    aliases: { "atxc44y9/gpt-6-astra": "gpt-6-astra" },
+    aliases: {
+      "atxc44y9/gpt-6-astra": "gpt-6-astra",
+      "deepseek-ai/deepseek-v4.1-flash": "deepseek-v4.1-flash",
+    },
     fallback_aliases: { "deepseek-v4.1-flash": "deepseek-v4-flash" },
     models: {
       "qwen3.8-max": { input: 2, output: 6, cache_read: 0.2, cache_create: 2.5 },
@@ -229,6 +233,11 @@ test("syncPricing enforces precedence, overrides, aliases, fallback aliases, and
   assert.equal(table["codex-auto-review"], undefined, "excluded model stripped");
   assert.deepEqual(table["atxc44y9/gpt-6-astra"], table["gpt-6-astra"]);
   assert.deepEqual(table["deepseek-v4.1-flash"], table["deepseek-v4-flash"]);
+  assert.deepEqual(
+    table["deepseek-ai/deepseek-v4.1-flash"],
+    table["deepseek-v4.1-flash"],
+    "aliases can target fallback aliases"
+  );
   assert.equal(table["qwen3.8-max"].cache_read, 0.2, "explicit override wins over models.dev");
   assert.ok(formatPricingJson(table).endsWith("\n}\n"));
 });
@@ -254,4 +263,23 @@ test("validatePrice rejects implausible rates and diffTables flags large jumps",
   );
   assert.equal(diff.largeJumps.length, 1);
   assert.equal(diff.largeJumps[0].field, "input");
+});
+
+test("holdGatedChanges lets additions and small updates through while holding jumps and removals", () => {
+  const price = (input) => ({ input, output: input * 5, cache_read: input / 10, cache_create: 0 });
+  const before = { jump: price(2), gone: price(1), small: price(4) };
+  const after = { small: price(5), new: price(8), jump: price(4) };
+
+  const safe = holdGatedChanges(before, after);
+  assert.deepEqual(safe, { gone: price(1), jump: price(2), new: price(8), small: price(5) });
+  assert.deepEqual(Object.keys(safe), ["gone", "jump", "new", "small"]);
+
+  const landed = diffTables(before, safe);
+  assert.equal(landed.largeJumps.length + landed.removed.length, 0);
+
+  // What is left for the review PR is exactly the held changes.
+  const gated = diffTables(safe, after);
+  assert.deepEqual(gated.added, []);
+  assert.deepEqual(gated.changed.map((c) => c.id), ["jump"]);
+  assert.deepEqual(gated.removed.map((r) => r.id), ["gone"]);
 });

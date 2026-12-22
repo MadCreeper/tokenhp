@@ -40,42 +40,53 @@ jobs:
           workspaces: src-tauri -> target
           shared-key: pricing-sync-linux
 
+      # Additions and small updates land in pricing.json right away. Large jumps and
+      # removals are held back and written to /tmp/pricing-full.json for a review PR,
+      # so one suspicious rate never blocks prices for new models.
       - name: Sync pricing table from upstream registries
+        env:
+          FORCE_PR: ${{ inputs.force_pr }}
         run: |
           node scripts/sync-pricing.mjs \
             --write \
             --summary-file /tmp/pricing-summary.md \
+            --gated-file /tmp/pricing-full.json \
+            --gated-summary-file /tmp/pricing-gated.md \
             --meta-file /tmp/pricing-meta.json
           cat /tmp/pricing-summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FORCE_PR" = "true" ]; then
+            # Everything goes through the PR: keep main's table untouched.
+            [ -f /tmp/pricing-full.json ] || cp src-tauri/src/pricing.json /tmp/pricing-full.json
+            cp /tmp/pricing-summary.md /tmp/pricing-gated.md
+            git checkout -- src-tauri/src/pricing.json
+          fi
 
       - name: Inspect pricing diff
         id: diff
         run: |
-          if git diff --quiet -- src-tauri/src/pricing.json; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "needs_review=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            NEEDS_REVIEW=$(node -e 'const m = JSON.parse(require("fs").readFileSync("/tmp/pricing-meta.json","utf8")); console.log(m.needs_review ? "true" : "false")')
-            if [ "${{ inputs.force_pr }}" = "true" ]; then
-              NEEDS_REVIEW="true"
-            fi
-            echo "needs_review=$NEEDS_REVIEW" >> "$GITHUB_OUTPUT"
+          SAFE=false
+          GATED=false
+          git diff --quiet -- src-tauri/src/pricing.json || SAFE=true
+          if [ -f /tmp/pricing-full.json ] && ! cmp -s /tmp/pricing-full.json src-tauri/src/pricing.json; then
+            GATED=true
           fi
+          echo "safe=$SAFE" >> "$GITHUB_OUTPUT"
+          echo "gated=$GATED" >> "$GITHUB_OUTPUT"
 
-      - name: Validate JS pricing sync tests
-        if: steps.diff.outputs.changed == 'true'
-        run: node --test tests/pricing-sync.test.mjs
-
-      - name: Validate Rust pricing tests
-        if: steps.diff.outputs.changed == 'true'
+      - name: Install Linux build dependencies
+        if: steps.diff.outputs.safe == 'true' || steps.diff.outputs.gated == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - name: Validate safe pricing update
+        if: steps.diff.outputs.safe == 'true'
+        run: |
+          node --test tests/pricing-sync.test.mjs
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib pricing
 
       - name: Auto-commit safe pricing update to main
-        if: steps.diff.outputs.changed == 'true' && steps.diff.outputs.needs_review == 'false'
+        if: steps.diff.outputs.safe == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -83,8 +94,15 @@ jobs:
           git commit -m "chore(pricing): sync model rates [skip ci]"
           git push origin "HEAD:${{ github.ref_name }}"
 
+      - name: Validate review-gated pricing change
+        if: steps.diff.outputs.gated == 'true'
+        run: |
+          cp /tmp/pricing-full.json src-tauri/src/pricing.json
+          node --test tests/pricing-sync.test.mjs
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib pricing
+
       - name: Open or update PR for review-gated pricing change
-        if: steps.diff.outputs.changed == 'true' && steps.diff.outputs.needs_review == 'true'
+        if: steps.diff.outputs.gated == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -99,7 +117,7 @@ jobs:
           TITLE="chore(pricing): sync model rates (review required)"
           EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
           if [ -n "$EXISTING_PR" ]; then
-            gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file /tmp/pricing-summary.md
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file /tmp/pricing-gated.md
           else
-            gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "$TITLE" --body-file /tmp/pricing-summary.md
+            gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "$TITLE" --body-file /tmp/pricing-gated.md
           fi

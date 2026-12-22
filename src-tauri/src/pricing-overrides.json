@@ -7,7 +7,9 @@
   "aliases": {
     "atxc44y9/gpt-6-astra": "gpt-6-astra",
     "8tzqgkp5/gpt-6-astra": "gpt-6-astra",
-    "kimi-k2.7": "kimi-k2.7-code"
+    "deepseek-ai/deepseek-v4.1-flash": "deepseek-v4.1-flash",
+    "kimi-k2.7": "kimi-k2.7-code",
+    "minimax/minimax-m2.5": "minimax-m2.5"
   },
   "fallback_aliases": {
     "deepseek-v4.1-flash": "deepseek-v4-flash"
