@@ -2,8 +2,10 @@ name: Sync model pricing
 
 on:
   schedule:
-    # Daily at 04:23 UTC (off-peak minute to avoid top-of-hour runner queues).
+    # Every 6 hours (off-peak minute to avoid top-of-hour runner queues). The first
+    # entry is separate so the overdue-review alert below fires once a day.
     - cron: '23 4 * * *'
+    - cron: '23 10,16,22 * * *'
   workflow_dispatch:
     inputs:
       force_pr:
@@ -40,9 +42,10 @@ jobs:
           workspaces: src-tauri -> target
           shared-key: pricing-sync-linux
 
-      # Additions and small updates land in pricing.json right away. Large jumps and
-      # removals are held back and written to /tmp/pricing-full.json for a review PR,
-      # so one suspicious rate never blocks prices for new models.
+      # Additions, small updates and large jumps confirmed by two registries land in
+      # pricing.json right away. Removals and unconfirmed jumps are held back and
+      # written to /tmp/pricing-full.json for a review PR, so one suspicious rate
+      # never blocks prices for new models.
       - name: Sync pricing table from upstream registries
         env:
           FORCE_PR: ${{ inputs.force_pr }}
@@ -120,4 +123,28 @@ jobs:
             gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file /tmp/pricing-gated.md
           else
             gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "$TITLE" --body-file /tmp/pricing-gated.md
+          fi
+
+      - name: Close review PR that is no longer needed
+        if: steps.diff.outputs.gated == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          STALE_PR=$(gh pr list --head chore/sync-pricing --state open --json number --jq '.[0].number')
+          if [ -n "$STALE_PR" ]; then
+            gh pr close "$STALE_PR" --comment "Upstream no longer has rate changes that need review."
+          fi
+
+      # A held change keeps its old rate and stays quiet, so fail once a day until
+      # the PR is handled. Prices above have already landed by this point.
+      - name: Alert when the review PR is overdue
+        if: steps.diff.outputs.gated == 'true' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 4 * * *')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OVERDUE=$(gh pr list --head chore/sync-pricing --state open --json url,createdAt \
+            --jq '.[] | select((now - (.createdAt | fromdateiso8601)) > 3 * 86400) | .url')
+          if [ -n "$OVERDUE" ]; then
+            echo "::error title=Pricing review overdue::Open for more than 3 days: $OVERDUE"
+            exit 1
           fi

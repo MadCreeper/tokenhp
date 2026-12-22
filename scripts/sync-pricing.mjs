@@ -12,7 +12,8 @@
  *   node scripts/sync-pricing.mjs --write --summary-file /tmp/pricing-diff.md
  *   node scripts/sync-pricing.mjs --write --gated-file /tmp/full.json --gated-summary-file /tmp/gated.md
  *     (pricing.json gets only the safe changes; the full table, including
- *     large jumps and removals, goes to --gated-file for review)
+ *     removals and large jumps that fewer than two registries confirm, goes to
+ *     --gated-file for review)
  *   node scripts/sync-pricing.mjs --genai-prices /path/gp.json --litellm /path/ll.json --check
  */
 
@@ -762,6 +763,7 @@ export function syncPricing({
 
   return {
     table: sorted,
+    sources: { "genai-prices": gpTable, "models.dev": mdTable, litellm: llTable },
     warnings,
     counts: {
       genaiPrices: Object.keys(gpTable).length,
@@ -770,6 +772,51 @@ export function syncPricing({
       total: Object.keys(sorted).length,
     },
   };
+}
+
+const RATE_FIELDS = ["input", "output", "cache_read", "cache_create", "cache_create_1h"];
+
+function rateAt(price, field) {
+  return field.split(".").reduce((p, key) => p?.[key], price);
+}
+
+/**
+ * Extractors fill a missing cache rate with the input rate (reads) or 0 (writes).
+ * Such a value is a placeholder, not something a registry published.
+ */
+function isPlaceholder(price, field) {
+  const tier = field.startsWith("long_context.") ? price.long_context : price;
+  if (field.endsWith("cache_read")) return tier.cache_read === tier.input;
+  if (field.endsWith("cache_create")) return tier.cache_create === 0;
+  return false;
+}
+
+/** Rate fields that moved by >=50%, including cache and long-context rates. */
+function largeRateChanges(a, b) {
+  const fields = [...RATE_FIELDS];
+  if (a.long_context && b.long_context) {
+    fields.push(...RATE_FIELDS.map((f) => `long_context.${f}`));
+  }
+  const jumps = [];
+  for (const field of fields) {
+    const from = rateAt(a, field);
+    const to = rateAt(b, field);
+    if (from === undefined || to === undefined || from === to) continue;
+    // Replacing a placeholder with a published rate is not a jump.
+    if (isPlaceholder(a, field) && !isPlaceholder(b, field)) continue;
+    const ratio = to / from;
+    if (ratio >= 1.5 || ratio <= 0.5) jumps.push({ field, before: from, after: to });
+  }
+  if (a.long_context && !b.long_context) {
+    jumps.push({ field: "long_context", before: a.long_context.input, after: null });
+  }
+  const offPeak = [a.off_peak_discount ?? 1, b.off_peak_discount ?? 1];
+  if (offPeak[1] >= offPeak[0] * 1.5 || offPeak[1] <= offPeak[0] * 0.5) {
+    if (offPeak[0] !== offPeak[1]) {
+      jumps.push({ field: "off_peak_discount", before: offPeak[0], after: offPeak[1] });
+    }
+  }
+  return jumps;
 }
 
 export function diffTables(before, after) {
@@ -788,28 +835,65 @@ export function diffTables(before, after) {
       removed.push({ id: key, before: a });
     } else if (JSON.stringify(a) !== JSON.stringify(b)) {
       changed.push({ id: key, before: a, after: b });
-      for (const field of ["input", "output"]) {
-        if (a[field] > 0 && b[field] > 0) {
-          const ratio = b[field] / a[field];
-          if (ratio >= 1.5 || ratio <= 0.5) {
-            largeJumps.push({ id: key, field, before: a[field], after: b[field] });
-          }
-        }
-      }
+      for (const jump of largeRateChanges(a, b)) largeJumps.push({ id: key, ...jump });
     }
   }
 
   return { added, removed, changed, largeJumps };
 }
 
+/** Upstreams needed to agree on a large rate change before it lands unreviewed. */
+const MIN_CONFIRMING_SOURCES = 2;
+
 /**
- * Copy of `after` with every review-gated change (large jump or removal) held at
- * its `before` value, so one suspicious rate cannot block the rest of the sync.
+ * Names of the upstream registries that independently publish a jump's new rate.
+ * `gpt-5-6` and `gpt-5.6` are spellings of one model, and a curated alias is
+ * confirmed by its target.
  */
-export function holdGatedChanges(before, after) {
-  const { largeJumps, removed } = diffTables(before, after);
+export function confirmingSources(jump, sources = {}, overrides = {}) {
+  const aliases = Object.fromEntries(
+    Object.entries({ ...overrides.fallback_aliases, ...overrides.aliases }).map(
+      ([alias, target]) => [alias.toLowerCase(), String(target).toLowerCase()]
+    )
+  );
+  const spelling = (id) => id.replaceAll(".", "-");
+  const ids = new Set();
+  for (let id = jump.id; id && !ids.has(id); id = aliases[id]) ids.add(id);
+  const wanted = new Set([...ids].map(spelling));
+
+  const publishes = (price) => {
+    const rate = rateAt(price, jump.field);
+    // Two registries that both lack a rate have not confirmed anything.
+    return typeof rate === "number" && rate === jump.after && !isPlaceholder(price, jump.field);
+  };
+  return Object.entries(sources)
+    .filter(([, table]) =>
+      Object.entries(table).some(([id, price]) => wanted.has(spelling(id)) && publishes(price))
+    )
+    .map(([name]) => name);
+}
+
+/**
+ * Diff with each large jump annotated with the registries confirming it, plus the
+ * IDs a person has to review: removals and jumps without enough confirmation.
+ */
+export function reviewDiff(before, after, sources, overrides) {
+  const diff = diffTables(before, after);
+  const reviewIds = new Set(diff.removed.map((r) => r.id));
+  for (const jump of diff.largeJumps) {
+    jump.confirmedBy = confirmingSources(jump, sources, overrides);
+    if (jump.confirmedBy.length < MIN_CONFIRMING_SOURCES) reviewIds.add(jump.id);
+  }
+  return { ...diff, reviewIds };
+}
+
+/**
+ * Copy of `after` with the given IDs held at their `before` value, so one
+ * suspicious rate cannot block the rest of the sync.
+ */
+export function holdChanges(before, after, ids) {
   const held = { ...after };
-  for (const { id } of [...largeJumps, ...removed]) held[id] = before[id];
+  for (const id of ids) held[id] = before[id];
   return Object.fromEntries(
     Object.keys(held)
       .sort()
@@ -837,11 +921,18 @@ export function formatSummaryMarkdown(diff, counts, warnings, todayIso) {
 
   if (diff.largeJumps.length > 0) {
     parts.push("");
-    parts.push("### ⚠️ Large Rate Changes (>=50%) — Review Carefully");
-    parts.push("| Model | Field | Before ($/1M) | After ($/1M) |");
-    parts.push("| :--- | :--- | ---: | ---: |");
+    parts.push("### ⚠️ Large Rate Changes (>=50%)");
+    parts.push(
+      `Models whose changes are all confirmed by ${MIN_CONFIRMING_SOURCES}+ registries land automatically; the rest need review.`
+    );
+    parts.push("");
+    parts.push("| Model | Field | Before ($/1M) | After ($/1M) | Confirmed by | Review |");
+    parts.push("| :--- | :--- | ---: | ---: | :--- | :--- |");
     for (const j of diff.largeJumps) {
-      parts.push(`| \`${j.id}\` | ${j.field} | ${j.before} | ${j.after} |`);
+      const review = diff.reviewIds?.has(j.id) ? "**needed**" : "auto";
+      parts.push(
+        `| \`${j.id}\` | ${j.field} | ${j.before} | ${j.after ?? "none"} | ${j.confirmedBy?.join(", ") || "none"} | ${review} |`
+      );
     }
   }
 
@@ -994,7 +1085,7 @@ async function main() {
     }),
   ]);
 
-  const { table, warnings, counts } = syncPricing({
+  const { table, sources, warnings, counts } = syncPricing({
     existing,
     genaiPrices,
     modelsDev,
@@ -1010,7 +1101,8 @@ async function main() {
     );
   }
 
-  const diff = diffTables(existing, table);
+  const diff = reviewDiff(existing, table, sources, overrides);
+  const safeTable = holdChanges(existing, table, diff.reviewIds);
   const summary = formatSummaryMarkdown(diff, counts, warnings, args.todayIso);
   if (args.summaryFile) {
     fs.writeFileSync(args.summaryFile, summary, "utf8");
@@ -1019,7 +1111,7 @@ async function main() {
 
   const hasChanges =
     diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0;
-  const needsReview = diff.largeJumps.length > 0 || diff.removed.length > 0;
+  const needsReview = diff.reviewIds.size > 0;
 
   if (args.metaFile) {
     fs.writeFileSync(
@@ -1042,7 +1134,7 @@ async function main() {
   }
 
   if (args.gatedSummaryFile && needsReview) {
-    const gated = diffTables(holdGatedChanges(existing, table), table);
+    const gated = reviewDiff(safeTable, table, sources, overrides);
     fs.writeFileSync(
       args.gatedSummaryFile,
       formatSummaryMarkdown(gated, counts, warnings, args.todayIso),
@@ -1051,7 +1143,7 @@ async function main() {
   }
 
   if (args.write) {
-    const written = args.gatedFile ? holdGatedChanges(existing, table) : table;
+    const written = args.gatedFile ? safeTable : table;
     if (args.gatedFile && needsReview) {
       fs.writeFileSync(args.gatedFile, formatPricingJson(table), "utf8");
     }

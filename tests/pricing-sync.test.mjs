@@ -7,7 +7,8 @@ import {
   extractLiteLLM,
   validatePrice,
   diffTables,
-  holdGatedChanges,
+  holdChanges,
+  reviewDiff,
   formatPricingJson,
 } from "../scripts/sync-pricing.mjs";
 
@@ -265,21 +266,60 @@ test("validatePrice rejects implausible rates and diffTables flags large jumps",
   assert.equal(diff.largeJumps[0].field, "input");
 });
 
-test("holdGatedChanges lets additions and small updates through while holding jumps and removals", () => {
-  const price = (input) => ({ input, output: input * 5, cache_read: input / 10, cache_create: 0 });
+const price = (input, extra = {}) => ({
+  input, output: input * 5, cache_read: input / 10, cache_create: 0, ...extra,
+});
+
+test("unconfirmed jumps and removals are held while additions and small updates land", () => {
   const before = { jump: price(2), gone: price(1), small: price(4) };
   const after = { small: price(5), new: price(8), jump: price(4) };
 
-  const safe = holdGatedChanges(before, after);
+  const { reviewIds } = reviewDiff(before, after, { a: { jump: price(4) } });
+  assert.deepEqual([...reviewIds].sort(), ["gone", "jump"], "one registry is not enough");
+  const safe = holdChanges(before, after, reviewIds);
   assert.deepEqual(safe, { gone: price(1), jump: price(2), new: price(8), small: price(5) });
   assert.deepEqual(Object.keys(safe), ["gone", "jump", "new", "small"]);
-
-  const landed = diffTables(before, safe);
-  assert.equal(landed.largeJumps.length + landed.removed.length, 0);
 
   // What is left for the review PR is exactly the held changes.
   const gated = diffTables(safe, after);
   assert.deepEqual(gated.added, []);
   assert.deepEqual(gated.changed.map((c) => c.id), ["jump"]);
   assert.deepEqual(gated.removed.map((r) => r.id), ["gone"]);
+});
+
+test("jumps land unreviewed only when two registries publish the same new rates", () => {
+  const before = { "gpt-x.1": price(2), "gpt-x-1": price(2), "route/gpt-x.1": price(2) };
+  const after = { "gpt-x.1": price(4), "gpt-x-1": price(4), "route/gpt-x.1": price(4) };
+  const overrides = { aliases: { "Route/gpt-x.1": "gpt-x.1" } };
+  const review = (b) =>
+    [...reviewDiff(before, after, { a: { "gpt-x.1": price(4) }, b }, overrides).reviewIds];
+
+  assert.deepEqual(review({ "gpt-x.1": price(4) }), [], "covers spellings and aliases");
+  assert.equal(review({ "gpt-x.1": price(3) }).length, 3, "registries disagree");
+  assert.equal(review({ "gpt-x.1": price(4, { output: 30 }) }).length, 3, "every jumped field must agree");
+  assert.equal(review({ "gpt-x.2": price(4) }).length, 3, "another model confirms nothing");
+});
+
+test("cache, long-context and off-peak jumps are gated too", () => {
+  const lc = (input, extra) => ({ long_context_above: 200000, long_context: price(input, extra) });
+  const flagged = (a, b, sources) => {
+    const { largeJumps, reviewIds } = reviewDiff({ m: a }, { m: b }, sources);
+    assert.equal(reviewIds.has("m"), largeJumps.length > 0);
+    return largeJumps.map((j) => j.field);
+  };
+  assert.deepEqual(flagged(price(2, lc(4)), price(2, lc(4, { output: 40 }))), ["long_context.output"]);
+  assert.deepEqual(flagged(price(2, lc(4)), price(2)), ["long_context"]);
+  assert.deepEqual(flagged(price(2, { off_peak_discount: 0.5 }), price(2)), ["off_peak_discount"]);
+  assert.deepEqual(flagged(price(0), price(2)), ["input", "output"], "free to paid");
+  assert.deepEqual(flagged(price(2), price(2, { cache_create: 2.5 })), [], "filling in a cache write");
+  assert.deepEqual(flagged(price(2, { cache_read: 2 }), price(2)), [], "filling in a cache read");
+
+  // Missing cache rates default to the input rate or 0 in every extractor.
+  const noCache = price(2, { cache_read: 2 });
+  assert.deepEqual(flagged(price(2), noCache, { a: { m: noCache }, b: { m: noCache } }), ["cache_read"]);
+  const noWrite = price(2);
+  assert.deepEqual(
+    flagged(price(2, { cache_create: 2.5 }), noWrite, { a: { m: noWrite }, b: { m: noWrite } }),
+    ["cache_create"]
+  );
 });
