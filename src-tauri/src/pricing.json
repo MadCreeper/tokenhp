@@ -37,7 +37,7 @@
   "deepseek-chat-v3": {"input":0.27,"output":1.1,"cache_read":0.07,"cache_create":0,"off_peak_discount":0.5},
   "deepseek-coder": {"input":0.14,"output":0.28,"cache_read":0.014,"cache_create":0},
   "deepseek-flash": {"input":0.3,"output":1.2,"cache_read":0.006,"cache_create":0,"off_peak_discount":0.5},
-  "deepseek-r1": {"input":0.55,"output":2.19,"cache_read":0.14,"cache_create":0},
+  "deepseek-r1": {"input":0.55,"output":2.19,"cache_read":0.14,"cache_create":0,"off_peak_discount":0.245455},
   "deepseek-reasoner": {"input":0.55,"output":2.19,"cache_read":0.14,"cache_create":0,"off_peak_discount":0.254545},
   "deepseek-v3": {"input":0.27,"output":1.1,"cache_read":0.07,"cache_create":0},
   "deepseek-v3.1-terminus": {"input":0.27,"output":0.95,"cache_read":0.13,"cache_create":0},
